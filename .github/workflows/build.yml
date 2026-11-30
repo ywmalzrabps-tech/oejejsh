@@ -1,0 +1,2031 @@
+name: Build Satwa Source APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create project files
+        run: |
+          mkdir -p app/src/main/python app/src/main/java/com/satwa/source
+          mkdir -p app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26 app/src/main/res/mipmap-anydpi
+
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+                  maven("https://chaquo.com/maven")
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  maven("https://chaquo.com/maven")
+              }
+          }
+          rootProject.name = "SatwaSource"
+          include(":app")
+          EOF
+
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.6.1" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+              id("com.chaquo.python") version "16.1.0" apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+              id("com.chaquo.python")
+          }
+
+          android {
+              namespace = "com.satwa.source"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.satwa.source"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+                  ndk {
+                      abiFilters += listOf("arm64-v8a")
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          chaquopy {
+              defaultConfig {
+                  version = "3.12"
+                  pip {
+                      install("telethon")
+                      install("python-socks[asyncio]")
+                      install("PySocks")
+                      install("qrcode")
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/res/drawable/ic_launcher_fg.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:pathData="M56,22 C62,34 74,44 74,60 C74,74 65,86 54,86 C43,86 34,76 34,62 C34,52 40,44 46,38 C46,44 49,48 52,49 C52,40 52,30 56,22 Z"
+                  android:fillColor="#E11D2E" />
+              <path
+                  android:pathData="M54,58 C58,64 64,67 64,75 C64,81 59,85 54,85 C49,85 44,81 44,75 C44,69 50,66 54,58 Z"
+                  android:fillColor="#FF6B6B" />
+          </vector>
+          EOF
+
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@android:color/black" />
+              <foreground android:drawable="@drawable/ic_launcher_fg" />
+          </adaptive-icon>
+          EOF
+
+          cat > app/src/main/res/mipmap-anydpi/ic_launcher.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+              <item android:drawable="@android:color/black" />
+              <item android:drawable="@drawable/ic_launcher_fg" />
+          </layer-list>
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+              <application
+                  android:allowBackup="false"
+                  android:icon="@mipmap/ic_launcher"
+                  android:label="سورس سطوة"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service
+                      android:name=".RunService"
+                      android:exported="false"
+                      android:foregroundServiceType="dataSync" />
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/satwa/source/Bridge.kt <<'EOF'
+          package com.satwa.source
+
+          object Bridge {
+              interface Listener {
+                  fun onLog(line: String)
+                  fun onAsk()
+                  fun onState(running: Boolean)
+              }
+
+              @Volatile var listener: Listener? = null
+              @Volatile var running: Boolean = false
+              @Volatile var pendingAsk: Pair<String, String>? = null
+              @Volatile var onFinished: (() -> Unit)? = null
+              private val buf = StringBuilder()
+
+              fun snapshot(): String {
+                  synchronized(buf) {
+                      return buf.toString()
+                  }
+              }
+
+              fun log(line: String) {
+                  synchronized(buf) {
+                      buf.append(line).append('\n')
+                      if (buf.length > 60000) {
+                          buf.delete(0, buf.length - 40000)
+                      }
+                  }
+                  val l = listener
+                  if (l != null) l.onLog(line)
+              }
+
+              fun ask(kind: String, prompt: String) {
+                  pendingAsk = Pair(kind, prompt)
+                  val l = listener
+                  if (l != null) l.onAsk()
+              }
+
+              fun finished() {
+                  running = false
+                  pendingAsk = null
+                  val l = listener
+                  if (l != null) l.onState(false)
+                  val f = onFinished
+                  if (f != null) f()
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/satwa/source/RunService.kt <<'EOF'
+          package com.satwa.source
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.Service
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.ServiceInfo
+          import android.os.Build
+          import android.os.IBinder
+          import android.os.PowerManager
+          import com.chaquo.python.Python
+          import com.chaquo.python.android.AndroidPlatform
+
+          class RunService : Service() {
+              private var wake: PowerManager.WakeLock? = null
+
+              override fun onBind(intent: Intent?): IBinder? {
+                  return null
+              }
+
+              private fun py(): Python {
+                  if (!Python.isStarted()) {
+                      Python.start(AndroidPlatform(this))
+                  }
+                  return Python.getInstance()
+              }
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (intent != null && intent.action == "STOP") {
+                      if (!Bridge.running) {
+                          stopSelf()
+                      } else {
+                          Thread {
+                              try {
+                                  py().getModule("runner").callAttr("stop")
+                              } catch (e: Exception) {
+                              }
+                          }.start()
+                      }
+                      return START_NOT_STICKY
+                  }
+
+                  var mode = "forward"
+                  if (intent != null) {
+                      val m = intent.getStringExtra("mode")
+                      if (m != null) mode = m
+                  }
+                  goForeground()
+                  if (!Bridge.running) {
+                      Bridge.running = true
+                      Bridge.onFinished = {
+                          try {
+                              wake?.release()
+                          } catch (e: Exception) {
+                          }
+                          stopForeground(true)
+                          stopSelf()
+                      }
+                      val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                      val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "satwa:run")
+                      wl.acquire(12L * 60L * 60L * 1000L)
+                      wake = wl
+                      val l = Bridge.listener
+                      if (l != null) l.onState(true)
+                      val dir = filesDir.absolutePath
+                      Thread {
+                          try {
+                              py().getModule("runner").callAttr("start", Bridge, dir, mode)
+                          } catch (e: Exception) {
+                              Bridge.log("خطأ: " + e.toString())
+                              Bridge.finished()
+                          }
+                      }.start()
+                  }
+                  return START_NOT_STICKY
+              }
+
+              private fun goForeground() {
+                  val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                  val builder: Notification.Builder
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      nm.createNotificationChannel(
+                          NotificationChannel("run", "سورس سطوة", NotificationManager.IMPORTANCE_LOW)
+                      )
+                      builder = Notification.Builder(this, "run")
+                  } else {
+                      builder = Notification.Builder(this)
+                  }
+                  val n = builder
+                      .setContentTitle("سورس سطوة")
+                      .setContentText("السكربت شغال")
+                      .setSmallIcon(android.R.drawable.stat_sys_upload)
+                      .setOngoing(true)
+                      .build()
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                  } else {
+                      startForeground(1, n)
+                  }
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/satwa/source/MainActivity.kt <<'EOF'
+          package com.satwa.source
+
+          import android.Manifest
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.content.ClipData
+          import android.content.ClipboardManager
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.graphics.Bitmap
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.PowerManager
+          import android.provider.Settings
+          import android.text.InputType
+          import android.view.Gravity
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.Button
+          import android.widget.CheckBox
+          import android.widget.EditText
+          import android.widget.ImageView
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import android.widget.Toast
+          import com.chaquo.python.Python
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.io.File
+
+          class MainActivity : Activity(), Bridge.Listener {
+              private val PIN = "200819"
+              private val BG = Color.parseColor("#F4F5F7")
+              private val INK = Color.parseColor("#111111")
+              private val SOFT = Color.parseColor("#EEF0F3")
+              private val MUTED = Color.parseColor("#6B7280")
+
+              private lateinit var rootView: LinearLayout
+              private lateinit var logView: TextView
+              private lateinit var scroll: ScrollView
+              private lateinit var statusChip: TextView
+              private lateinit var startBtn: Button
+              private lateinit var stopBtn: Button
+              private lateinit var listBtn: Button
+              private lateinit var checkBtn: Button
+              private var pendingDialog: AlertDialog? = null
+              private var shownKind: String = ""
+              private var qrView: ImageView? = null
+              private var qrUrl: String = ""
+              private var unlocked = false
+
+              // ---------- أدوات الشكل ----------
+              private fun dp(v: Int): Int {
+                  return (v * resources.displayMetrics.density).toInt()
+              }
+
+              private fun rounded(color: Int, r: Int, stroke: Int = 0): GradientDrawable {
+                  val g = GradientDrawable()
+                  g.setColor(color)
+                  g.cornerRadius = dp(r).toFloat()
+                  if (stroke != 0) g.setStroke(dp(1), stroke)
+                  return g
+              }
+
+              private fun lp(): LinearLayout.LayoutParams {
+                  val p = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                  p.setMargins(dp(4), dp(4), dp(4), dp(4))
+                  return p
+              }
+
+              private fun makeRow(): LinearLayout {
+                  val r = LinearLayout(this)
+                  r.orientation = LinearLayout.HORIZONTAL
+                  return r
+              }
+
+              private fun card(color: Int): LinearLayout {
+                  val c = LinearLayout(this)
+                  c.orientation = LinearLayout.VERTICAL
+                  c.background = rounded(color, 20)
+                  c.setPadding(dp(10), dp(10), dp(10), dp(10))
+                  c.elevation = dp(2).toFloat()
+                  return c
+              }
+
+              private fun styled(text: String, kind: Int): Button {
+                  val b = Button(this)
+                  b.text = text
+                  b.setAllCaps(false)
+                  b.textSize = 14f
+                  b.stateListAnimator = null
+                  b.minHeight = 0
+                  b.minimumHeight = 0
+                  b.setPadding(dp(8), dp(12), dp(8), dp(12))
+                  if (kind == 0) {
+                      b.background = rounded(INK, 14)
+                      b.setTextColor(Color.WHITE)
+                  } else if (kind == 1) {
+                      b.background = rounded(SOFT, 14)
+                      b.setTextColor(INK)
+                  } else {
+                      b.background = rounded(Color.parseColor("#FDECEC"), 14)
+                      b.setTextColor(Color.parseColor("#B42318"))
+                  }
+                  return b
+              }
+
+              private fun toast(t: String) {
+                  Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
+              }
+
+              private fun copyText(label: String, text: String) {
+                  val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                  cm.setPrimaryClip(ClipData.newPlainText(label, text))
+                  toast("تم النسخ")
+              }
+
+              // ---------- الواجهة ----------
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.statusBarColor = BG
+                  var flags = window.decorView.systemUiVisibility
+                  if (Build.VERSION.SDK_INT >= 23) {
+                      flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                  }
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      window.navigationBarColor = BG
+                      flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                  }
+                  window.decorView.systemUiVisibility = flags
+
+                  val root = LinearLayout(this)
+                  rootView = root
+                  root.orientation = LinearLayout.VERTICAL
+                  root.setBackgroundColor(BG)
+                  root.layoutDirection = View.LAYOUT_DIRECTION_RTL
+                  root.setPadding(dp(14), dp(12), dp(14), dp(14))
+
+                  val header = LinearLayout(this)
+                  header.orientation = LinearLayout.HORIZONTAL
+                  header.gravity = Gravity.CENTER_VERTICAL
+                  header.setPadding(dp(4), dp(4), dp(4), dp(12))
+
+                  val badge = TextView(this)
+                  badge.text = "🔥"
+                  badge.textSize = 26f
+                  badge.gravity = Gravity.CENTER
+                  badge.background = rounded(Color.BLACK, 16)
+                  badge.elevation = dp(2).toFloat()
+                  header.addView(badge, LinearLayout.LayoutParams(dp(52), dp(52)))
+
+                  val titles = LinearLayout(this)
+                  titles.orientation = LinearLayout.VERTICAL
+                  val title = TextView(this)
+                  title.text = "سورس سطوة"
+                  title.textSize = 21f
+                  title.typeface = Typeface.DEFAULT_BOLD
+                  title.setTextColor(INK)
+                  val sub = TextView(this)
+                  sub.text = "نقل الرسائل بين المجموعات"
+                  sub.textSize = 12f
+                  sub.setTextColor(MUTED)
+                  titles.addView(title)
+                  titles.addView(sub)
+                  val tp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                  tp.setMargins(dp(12), 0, dp(12), 0)
+                  header.addView(titles, tp)
+
+                  statusChip = TextView(this)
+                  statusChip.textSize = 12f
+                  statusChip.setPadding(dp(12), dp(6), dp(12), dp(6))
+                  header.addView(statusChip)
+
+                  val panel = card(Color.WHITE)
+
+                  val r1 = makeRow()
+                  startBtn = styled("▶ تشغيل", 0)
+                  startBtn.setOnClickListener { startRun("forward") }
+                  stopBtn = styled("⏹ إيقاف", 2)
+                  stopBtn.setOnClickListener { stopRun() }
+                  r1.addView(startBtn, lp())
+                  r1.addView(stopBtn, lp())
+
+                  val r2 = makeRow()
+                  val setBtn = styled("⚙ الإعدادات", 1)
+                  setBtn.setOnClickListener { showSettings() }
+                  checkBtn = styled("🔍 فحص الروابط", 1)
+                  checkBtn.setOnClickListener { startRun("check") }
+                  r2.addView(setBtn, lp())
+                  r2.addView(checkBtn, lp())
+
+                  val r3 = makeRow()
+                  listBtn = styled("📋 مجموعاتي", 1)
+                  listBtn.setOnClickListener { startRun("list") }
+                  val accBtn = styled("👤 حسابي", 1)
+                  accBtn.setOnClickListener { showAccount() }
+                  r3.addView(listBtn, lp())
+                  r3.addView(accBtn, lp())
+
+                  val r4 = makeRow()
+                  val outBtn = styled("🔑 تسجيل خروج", 1)
+                  outBtn.setOnClickListener { logout() }
+                  val clearBtn = styled("🧹 مسح السجل", 1)
+                  clearBtn.setOnClickListener { logView.text = "" }
+                  r4.addView(outBtn, lp())
+                  r4.addView(clearBtn, lp())
+
+                  panel.addView(r1)
+                  panel.addView(r2)
+                  panel.addView(r3)
+                  panel.addView(r4)
+
+                  val logCard = card(Color.parseColor("#0F1115"))
+                  logView = TextView(this)
+                  logView.setTextColor(Color.parseColor("#E5E7EB"))
+                  logView.textSize = 13f
+                  logView.typeface = Typeface.MONOSPACE
+                  logView.setTextIsSelectable(true)
+                  logView.setPadding(dp(4), dp(4), dp(4), dp(4))
+                  scroll = ScrollView(this)
+                  scroll.addView(logView)
+                  logCard.addView(
+                      scroll,
+                      LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                  )
+
+                  root.addView(header)
+                  root.addView(panel)
+                  val lc = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+                  lc.topMargin = dp(12)
+                  root.addView(logCard, lc)
+                  setContentView(root)
+                  setStatus(false)
+
+                  root.visibility = View.INVISIBLE
+                  askPin()
+              }
+
+              // ---------- قفل الرمز ----------
+              private fun askPin() {
+                  val box = LinearLayout(this)
+                  box.orientation = LinearLayout.VERTICAL
+                  box.setPadding(dp(20), dp(14), dp(20), dp(6))
+                  val msg = TextView(this)
+                  msg.text = "اكتب الرمز لفتح التطبيق"
+                  msg.textSize = 15f
+                  msg.setTextColor(INK)
+                  box.addView(msg)
+                  val input = makeField("", 1, InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD)
+                  box.addView(input)
+
+                  val b = AlertDialog.Builder(this)
+                  b.setTitle("🔒 سورس سطوة")
+                  b.setView(box)
+                  b.setCancelable(false)
+                  b.setPositiveButton("دخول", null)
+                  b.setNegativeButton("خروج") { _, _ -> finish() }
+                  val dlg = b.create()
+                  dlg.show()
+                  dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                      if (input.text.toString().trim() == PIN) {
+                          unlocked = true
+                          rootView.visibility = View.VISIBLE
+                          dlg.dismiss()
+                          showPending()
+                      } else {
+                          toast("الرمز غلط")
+                          input.setText("")
+                      }
+                  }
+              }
+
+              private fun setStatus(running: Boolean) {
+                  if (running) {
+                      statusChip.text = "● يعمل"
+                      statusChip.setTextColor(Color.parseColor("#15803D"))
+                      statusChip.background = rounded(Color.parseColor("#DCFCE7"), 20)
+                  } else {
+                      statusChip.text = "● متوقف"
+                      statusChip.setTextColor(MUTED)
+                      statusChip.background = rounded(Color.parseColor("#E5E7EB"), 20)
+                  }
+              }
+
+              override fun onStart() {
+                  super.onStart()
+                  Bridge.listener = this
+                  logView.text = Bridge.snapshot()
+                  scrollDown()
+                  updateButtons(Bridge.running)
+                  if (unlocked) showPending()
+              }
+
+              override fun onStop() {
+                  super.onStop()
+                  Bridge.listener = null
+                  val d = pendingDialog
+                  if (d != null) d.dismiss()
+                  pendingDialog = null
+                  qrView = null
+              }
+
+              private fun askBattery() {
+                  if (Build.VERSION.SDK_INT < 23) return
+                  try {
+                      val prefs = getSharedPreferences("p", MODE_PRIVATE)
+                      if (prefs.getBoolean("batt", false)) return
+                      val pm = getSystemService(POWER_SERVICE) as PowerManager
+                      if (pm.isIgnoringBatteryOptimizations(packageName)) return
+                      prefs.edit().putBoolean("batt", true).apply()
+                      val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                      i.data = Uri.parse("package:" + packageName)
+                      startActivity(i)
+                  } catch (e: Exception) {
+                  }
+              }
+
+              private fun startRun(mode: String) {
+                  if (Build.VERSION.SDK_INT >= 33 &&
+                      checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                  ) {
+                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+                  }
+                  val i = Intent(this, RunService::class.java)
+                  i.putExtra("mode", mode)
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      startForegroundService(i)
+                  } else {
+                      startService(i)
+                  }
+                  updateButtons(true)
+                  askBattery()
+              }
+
+              private fun stopRun() {
+                  val i = Intent(this, RunService::class.java)
+                  i.action = "STOP"
+                  startService(i)
+                  Bridge.log("جاري الإيقاف...")
+              }
+
+              private fun logout() {
+                  if (Bridge.running) {
+                      toast("أوقف التشغيل أولاً")
+                      return
+                  }
+                  val b = AlertDialog.Builder(this)
+                  b.setMessage("تسجيل الخروج ومسح الجلسة المحفوظة؟")
+                  b.setPositiveButton("نعم") { _, _ ->
+                      val fs = filesDir.listFiles()
+                      if (fs != null) {
+                          for (f in fs) {
+                              if (f.name.startsWith("satwa_source.session") || f.name == "account.json") f.delete()
+                          }
+                      }
+                      Bridge.log("تم مسح الجلسة. راح يطلب تسجيل دخول جديد عند التشغيل.")
+                  }
+                  b.setNegativeButton("لا", null)
+                  b.show()
+              }
+
+              private fun updateButtons(running: Boolean) {
+                  startBtn.isEnabled = !running
+                  listBtn.isEnabled = !running
+                  checkBtn.isEnabled = !running
+                  stopBtn.isEnabled = running
+                  startBtn.alpha = if (running) 0.4f else 1f
+                  listBtn.alpha = if (running) 0.4f else 1f
+                  checkBtn.alpha = if (running) 0.4f else 1f
+                  stopBtn.alpha = if (running) 1f else 0.4f
+                  setStatus(running)
+              }
+
+              private fun scrollDown() {
+                  scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+              }
+
+              // ---------- الحساب ----------
+              private fun readAccount(): JSONObject? {
+                  return try {
+                      val f = File(filesDir, "account.json")
+                      if (f.exists()) JSONObject(f.readText()) else null
+                  } catch (e: Exception) {
+                      null
+                  }
+              }
+
+              private fun showAccount() {
+                  val acc = readAccount()
+                  if (acc == null) {
+                      toast("سجّل دخول أولاً (اضغط تشغيل)")
+                      return
+                  }
+                  val uid = acc.optLong("uid").toString()
+                  val box = LinearLayout(this)
+                  box.orientation = LinearLayout.VERTICAL
+                  box.setPadding(dp(20), dp(12), dp(20), dp(8))
+                  val info = TextView(this)
+                  info.text = "الاسم: " + acc.optString("name", "") + "\nرقم الحساب: " + uid
+                  info.textSize = 16f
+                  info.setTextColor(INK)
+                  info.setTextIsSelectable(true)
+                  box.addView(info)
+                  val b = AlertDialog.Builder(this)
+                  b.setTitle("👤 حسابي")
+                  b.setView(box)
+                  b.setPositiveButton("نسخ الرقم") { _, _ -> copyText("id", uid) }
+                  b.setNegativeButton("إغلاق", null)
+                  b.show()
+              }
+
+              // ---------- الإعدادات ----------
+              private fun settingsFile(): File {
+                  return File(filesDir, "settings.json")
+              }
+
+              private fun loadSettings(): JSONObject {
+                  val d = JSONObject()
+                  d.put("source", "-1004356912418")
+                  d.put("targets", JSONArray().put("-1003939717423"))
+                  d.put("count", 0)
+                  d.put("batch", 15)
+                  d.put("dmin", 6.0)
+                  d.put("dmax", 7.0)
+                  d.put("hide", true)
+                  d.put("repeat", false)
+                  d.put("proxy", "")
+                  try {
+                      val f = settingsFile()
+                      if (f.exists()) {
+                          val s = JSONObject(f.readText())
+                          val it = s.keys()
+                          while (it.hasNext()) {
+                              val k = it.next()
+                              d.put(k, s.get(k))
+                          }
+                      }
+                  } catch (e: Exception) {
+                  }
+                  return d
+              }
+
+              private fun makeLabel(t: String): TextView {
+                  val tv = TextView(this)
+                  tv.text = t
+                  tv.textSize = 13f
+                  tv.setTextColor(MUTED)
+                  tv.setPadding(0, dp(12), 0, 0)
+                  return tv
+              }
+
+              private fun makeField(value: String, lines: Int, type: Int): EditText {
+                  val e = EditText(this)
+                  e.setText(value)
+                  e.setTextColor(INK)
+                  e.background = rounded(Color.parseColor("#F1F3F5"), 12)
+                  e.setPadding(dp(12), dp(10), dp(12), dp(10))
+                  if (lines > 1) {
+                      e.inputType = type or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                      e.minLines = lines
+                      e.gravity = Gravity.TOP
+                  } else {
+                      e.inputType = type
+                  }
+                  val p = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                  p.topMargin = dp(6)
+                  e.layoutParams = p
+                  return e
+              }
+
+              private fun fmt(d: Double): String {
+                  return if (d == Math.floor(d)) d.toInt().toString() else d.toString()
+              }
+
+              private fun makePreset(name: String, a: String, b: String, minE: EditText, maxE: EditText): Button {
+                  val btn = styled(name, 1)
+                  btn.textSize = 12f
+                  btn.setOnClickListener {
+                      minE.setText(a)
+                      maxE.setText(b)
+                  }
+                  return btn
+              }
+
+              private fun showSettings() {
+                  val s = loadSettings()
+                  val tg = s.getJSONArray("targets")
+                  val sb = StringBuilder()
+                  for (i in 0 until tg.length()) {
+                      if (i > 0) sb.append("\n")
+                      sb.append(tg.getString(i))
+                  }
+
+                  val box = LinearLayout(this)
+                  box.orientation = LinearLayout.VERTICAL
+                  box.setPadding(dp(20), dp(8), dp(20), dp(8))
+
+                  val text = InputType.TYPE_CLASS_TEXT
+                  val num = InputType.TYPE_CLASS_NUMBER
+                  val dec = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+
+                  val srcE = makeField(s.getString("source"), 1, text)
+                  val tgtE = makeField(sb.toString(), 4, text)
+                  val countE = makeField(s.getInt("count").toString(), 1, num)
+                  val batchE = makeField(s.getInt("batch").toString(), 1, num)
+                  val dminE = makeField(fmt(s.getDouble("dmin")), 1, dec)
+                  val dmaxE = makeField(fmt(s.getDouble("dmax")), 1, dec)
+                  val proxyE = makeField(s.optString("proxy", ""), 1, text)
+                  val hideC = CheckBox(this)
+                  hideC.text = "إخفاء اسم المرسل"
+                  hideC.setTextColor(INK)
+                  hideC.isChecked = s.getBoolean("hide")
+                  val repeatC = CheckBox(this)
+                  repeatC.text = "🔁 الإعادة (بعد ما يخلص النقل يرجع يعيد من أول رسالة للأخيرة)"
+                  repeatC.setTextColor(INK)
+                  repeatC.isChecked = s.optBoolean("repeat", false)
+
+                  val presets = makeRow()
+                  presets.addView(makePreset("🐢 بطيء", "10", "15", dminE, dmaxE), lp())
+                  presets.addView(makePreset("🚶 متوسط", "6", "7", dminE, dmaxE), lp())
+                  presets.addView(makePreset("🚀 سريع", "3", "4", dminE, dmaxE), lp())
+
+                  box.addView(makeLabel("المستودع: رقم أو @يوزر أو رابط (عام/خاص)"))
+                  box.addView(srcE)
+                  box.addView(makeLabel("المجموعات المنقول إليها: أرقام أو روابط (وحدة بكل سطر)"))
+                  box.addView(tgtE)
+                  box.addView(makeLabel("عدد الرسائل لكل مجموعة (0 = الكل)"))
+                  box.addView(countE)
+                  box.addView(makeLabel("حجم الدفعة (1-100)"))
+                  box.addView(batchE)
+                  box.addView(makeLabel("السرعة: الانتظار بين الدفعات بالثواني (من / إلى)"))
+                  box.addView(presets)
+                  box.addView(dminE)
+                  box.addView(dmaxE)
+                  box.addView(makeLabel("بروكسي (اختياري): socks5://ip:port أو رابط tg://proxy?..."))
+                  box.addView(proxyE)
+                  box.addView(hideC)
+                  box.addView(repeatC)
+
+                  val sv = ScrollView(this)
+                  sv.addView(box)
+
+                  val builder = AlertDialog.Builder(this)
+                  builder.setTitle("⚙ الإعدادات")
+                  builder.setView(sv)
+                  builder.setPositiveButton("حفظ", null)
+                  builder.setNegativeButton("إلغاء", null)
+                  val dlg = builder.create()
+                  dlg.show()
+
+                  dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                      val src = srcE.text.toString().trim()
+                      val targets = ArrayList<String>()
+                      for (part in tgtE.text.toString().split("\n", ",", " ")) {
+                          val p = part.trim()
+                          if (p.isNotEmpty()) targets.add(p)
+                      }
+                      val count = countE.text.toString().trim().toIntOrNull()
+                      val batch = batchE.text.toString().trim().toIntOrNull()
+                      val dmin = dminE.text.toString().trim().toDoubleOrNull()
+                      val dmax = dmaxE.text.toString().trim().toDoubleOrNull()
+                      val bad = src.isEmpty() || targets.isEmpty() || count == null || count < 0 ||
+                          batch == null || batch < 1 || dmin == null || dmax == null ||
+                          dmin < 0 || dmax < dmin
+                      if (bad) {
+                          toast("تأكد من القيم")
+                      } else {
+                          val out = JSONObject()
+                          out.put("source", src)
+                          val arr = JSONArray()
+                          for (t in targets) arr.put(t)
+                          out.put("targets", arr)
+                          out.put("count", count)
+                          out.put("batch", batch)
+                          out.put("dmin", dmin)
+                          out.put("dmax", dmax)
+                          out.put("hide", hideC.isChecked)
+                          out.put("repeat", repeatC.isChecked)
+                          out.put("proxy", proxyE.text.toString().trim())
+                          settingsFile().writeText(out.toString())
+                          toast("تم الحفظ (تطبق عند التشغيل القادم)")
+                          dlg.dismiss()
+                      }
+                  }
+              }
+
+              // ---------- QR ----------
+              private fun makeQrBitmap(rows: List<String>): Bitmap {
+                  val n = rows.size
+                  val quiet = 4
+                  val scale = 10
+                  val total = (n + quiet * 2) * scale
+                  val px = IntArray(total * total) { Color.WHITE }
+                  for (y in 0 until n) {
+                      val row = rows[y]
+                      for (x in 0 until row.length) {
+                          if (row[x] == '1') {
+                              for (dy in 0 until scale) {
+                                  val base = ((y + quiet) * scale + dy) * total + (x + quiet) * scale
+                                  for (dx in 0 until scale) {
+                                      px[base + dx] = Color.BLACK
+                                  }
+                              }
+                          }
+                      }
+                  }
+                  val bmp = Bitmap.createBitmap(total, total, Bitmap.Config.ARGB_8888)
+                  bmp.setPixels(px, 0, total, 0, 0, total, total)
+                  return bmp
+              }
+
+              private fun updateQr(payload: String) {
+                  val lines = payload.split("\n")
+                  qrUrl = lines[0]
+                  val rows = lines.drop(1).filter { it.isNotEmpty() }
+                  if (rows.isNotEmpty()) {
+                      qrView?.setImageBitmap(makeQrBitmap(rows))
+                  }
+              }
+
+              private fun showQrDialog(payload: String) {
+                  val box = LinearLayout(this)
+                  box.orientation = LinearLayout.VERTICAL
+                  box.gravity = Gravity.CENTER_HORIZONTAL
+                  box.setPadding(dp(20), dp(14), dp(20), dp(6))
+
+                  val msg = TextView(this)
+                  msg.text = "امسح الكود من جهاز ثاني: تيليجرام ← الإعدادات ← الأجهزة ← ربط جهاز سطح المكتب.\n" +
+                      "أو اضغط «فتح في تيليجرام» إذا تسجل من نفس الجهاز.\n" +
+                      "الكود يتجدد تلقائياً."
+                  msg.textSize = 14f
+                  msg.setTextColor(INK)
+                  box.addView(msg)
+
+                  val img = ImageView(this)
+                  img.setBackgroundColor(Color.WHITE)
+                  img.scaleType = ImageView.ScaleType.FIT_CENTER
+                  val ip = LinearLayout.LayoutParams(dp(250), dp(250))
+                  ip.topMargin = dp(12)
+                  ip.gravity = Gravity.CENTER_HORIZONTAL
+                  box.addView(img, ip)
+                  qrView = img
+
+                  val row = makeRow()
+                  val openBtn = styled("📲 فتح في تيليجرام", 0)
+                  openBtn.setOnClickListener {
+                      try {
+                          startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(qrUrl)))
+                      } catch (e: Exception) {
+                          toast("ما كدرت أفتح تيليجرام")
+                      }
+                  }
+                  val copyBtn = styled("📋 نسخ الرابط", 1)
+                  copyBtn.setOnClickListener { copyText("qr", qrUrl) }
+                  row.addView(openBtn, lp())
+                  row.addView(copyBtn, lp())
+                  val rp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                  rp.topMargin = dp(10)
+                  box.addView(row, rp)
+
+                  updateQr(payload)
+
+                  val sv = ScrollView(this)
+                  sv.addView(box)
+                  val b = AlertDialog.Builder(this)
+                  b.setTitle("🔳 تسجيل الدخول عبر QR")
+                  b.setView(sv)
+                  b.setCancelable(false)
+                  b.setNegativeButton("إلغاء") { _, _ ->
+                      qrView = null
+                      submit("")
+                  }
+                  shownKind = "qr"
+                  pendingDialog = b.show()
+              }
+
+              // ---------- أسئلة تسجيل الدخول ----------
+              private fun showPending() {
+                  val p = Bridge.pendingAsk
+                  if (p == null) return
+
+                  if (p.first == "qrclose") {
+                      val d = pendingDialog
+                      if (d != null) d.dismiss()
+                      pendingDialog = null
+                      qrView = null
+                      Bridge.pendingAsk = null
+                      return
+                  }
+
+                  val cur = pendingDialog
+                  if (cur != null && cur.isShowing) {
+                      if (shownKind == p.first) {
+                          if (p.first == "qr") updateQr(p.second)
+                          return
+                      }
+                      cur.dismiss()
+                      qrView = null
+                  }
+
+                  if (p.first == "qr") {
+                      showQrDialog(p.second)
+                      return
+                  }
+
+                  val box = LinearLayout(this)
+                  box.orientation = LinearLayout.VERTICAL
+                  box.setPadding(dp(20), dp(14), dp(20), dp(6))
+                  val msg = TextView(this)
+                  msg.text = p.second
+                  msg.textSize = 15f
+                  msg.setTextColor(INK)
+                  msg.setTextIsSelectable(true)
+                  box.addView(msg)
+
+                  val kind = p.first
+
+                  if (kind == "choice") {
+                      val opts = arrayOf(
+                          arrayOf("📱 رقم الهاتف", "phone"),
+                          arrayOf("🔳 QR", "qr"),
+                          arrayOf("🧾 جلسة (StringSession)", "session")
+                      )
+                      val cb = AlertDialog.Builder(this)
+                      cb.setTitle("🔑 تسجيل الدخول")
+                      cb.setView(box)
+                      cb.setCancelable(false)
+                      cb.setNegativeButton("إلغاء") { _, _ -> submit("") }
+                      val cd = cb.create()
+                      for (o in opts) {
+                          val bt = styled(o[0], 1)
+                          bt.setOnClickListener {
+                              cd.dismiss()
+                              submit(o[1])
+                          }
+                          val bp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                          bp.topMargin = dp(8)
+                          box.addView(bt, bp)
+                      }
+                      shownKind = kind
+                      cd.show()
+                      pendingDialog = cd
+                      return
+                  }
+
+                  var type = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                  var lines = 1
+                  if (kind == "phone") {
+                      type = InputType.TYPE_CLASS_PHONE
+                  } else if (kind == "code") {
+                      type = InputType.TYPE_CLASS_NUMBER
+                  } else if (kind == "session") {
+                      type = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                      lines = 3
+                  }
+                  val input = makeField("", lines, type)
+                  box.addView(input)
+
+                  if (kind == "session") {
+                      val pb = styled("📋 لصق من الحافظة", 1)
+                      pb.setOnClickListener {
+                          val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                          val c = cm.primaryClip
+                          var t = ""
+                          if (c != null && c.itemCount > 0) {
+                              t = c.getItemAt(0).text?.toString() ?: ""
+                          }
+                          input.setText(t)
+                      }
+                      val pp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                      pp.topMargin = dp(8)
+                      box.addView(pb, pp)
+                  }
+
+                  val sv = ScrollView(this)
+                  sv.addView(box)
+                  val b = AlertDialog.Builder(this)
+                  b.setView(sv)
+                  b.setCancelable(false)
+                  b.setPositiveButton("موافق") { _, _ -> submit(input.text.toString()) }
+                  b.setNegativeButton("إلغاء") { _, _ -> submit("") }
+                  shownKind = kind
+                  pendingDialog = b.show()
+              }
+
+              private fun submit(text: String) {
+                  Bridge.pendingAsk = null
+                  Thread {
+                      try {
+                          Python.getInstance().getModule("runner").callAttr("submit", text)
+                      } catch (e: Exception) {
+                      }
+                  }.start()
+              }
+
+              override fun onLog(line: String) {
+                  runOnUiThread {
+                      logView.append(line + "\n")
+                      scrollDown()
+                  }
+              }
+
+              override fun onAsk() {
+                  runOnUiThread { if (unlocked) showPending() }
+              }
+
+              override fun onState(running: Boolean) {
+                  runOnUiThread {
+                      if (!running) {
+                          val d = pendingDialog
+                          if (d != null) d.dismiss()
+                          pendingDialog = null
+                          qrView = null
+                      }
+                      updateButtons(running)
+                  }
+              }
+          }
+          EOF
+          cat > app/src/main/python/runner.py <<'EOF'
+          import asyncio
+          import queue
+          import threading
+          import traceback
+
+          import forwarder
+
+          _answers = queue.Queue()
+          _stop = threading.Event()
+          _thread = None
+
+
+          def start(bridge, data_dir, mode="forward"):
+              global _thread
+              if _thread is not None and _thread.is_alive():
+                  return
+              _stop.clear()
+              while not _answers.empty():
+                  _answers.get_nowait()
+
+              async def ask(kind, prompt):
+                  bridge.ask(kind, prompt)
+                  while True:
+                      try:
+                          text = _answers.get_nowait()
+                          if not text.strip():
+                              raise RuntimeError("تم الإلغاء")
+                          return text
+                      except queue.Empty:
+                          if _stop.is_set():
+                              raise RuntimeError("تم الإيقاف")
+                          await asyncio.sleep(0.5)
+
+              def qr_show(payload):
+                  bridge.ask("qr", payload)
+
+              def qr_close():
+                  bridge.ask("qrclose", "")
+
+              def qr_cancelled():
+                  try:
+                      _answers.get_nowait()
+                      return True
+                  except queue.Empty:
+                      return False
+
+              def target():
+                  loop = asyncio.new_event_loop()
+                  asyncio.set_event_loop(loop)
+                  try:
+                      loop.run_until_complete(
+                          forwarder.run(bridge.log, ask, _stop, str(data_dir), str(mode),
+                                        qr_show, qr_close, qr_cancelled))
+                  except Exception:
+                      bridge.log(traceback.format_exc())
+                  finally:
+                      try:
+                          loop.close()
+                      except Exception:
+                          pass
+                      bridge.finished()
+
+              _thread = threading.Thread(target=target, daemon=True)
+              _thread.start()
+
+
+          def submit(text):
+              _answers.put(str(text))
+
+
+          def stop():
+              _stop.set()
+          EOF
+
+          cat > app/src/main/python/forwarder.py <<'EOF'
+          import asyncio
+          import datetime
+          import json
+          import os
+          import random
+          import re
+          import time
+          import traceback
+          from urllib.parse import parse_qs, unquote, urlparse
+
+          from telethon import TelegramClient, utils
+          from telethon import errors as E
+          from telethon.network import connection as tconn
+          from telethon.sessions import SQLiteSession, StringSession
+          from telethon.tl.functions.messages import CheckChatInviteRequest, ImportChatInviteRequest
+          from telethon.tl.types import ChatInviteAlready, ChatInvitePeek
+
+          # ============ الإعدادات الثابتة ============
+          API_ID = 37385843
+          API_HASH = "996d40aa1fab817cfdb55dcb32fe1cba"
+          SESSION_NAME = "satwa_source"
+          POOL = 0
+          MIN_DELAY_FLOOR = 0
+          USE_FILTER = False
+          DONE_FILE = "forwarded_ids.json"
+          SAVE_EVERY = 300
+          # ===========================================
+
+          SOURCE = 0
+          TARGETS = []
+          COUNT = 0
+          BATCH_SIZE = 15
+          DELAY_MIN = 6.0
+          DELAY_MAX = 7.0
+          HIDE_SENDER = True
+          REPEAT = False
+          CACHE_FILE = "source_cache.json"
+
+          BLOCKED_PREFIXES = [
+              "كسم", "كسخ", "كسك", "اغتصب", "بغتصب", "شرموط", "قحب", "كحب",
+              "منيوك", "ديوث",
+          ]
+          BLOCKED_EXACT = {
+              "كس", "زب", "زبي", "زبك", "عير", "عيري", "طيز", "طيزك",
+              "نيك", "انيك", "انيج", "نيج", "اشنق", "اذبح", "اقتل",
+          }
+
+          INVITE_RE = re.compile(r"(?:t\.me|telegram\.me|telegram\.dog)/(?:\+|joinchat/)([A-Za-z0-9_-]+)")
+          TGJOIN_RE = re.compile(r"tg://join\?invite=([A-Za-z0-9_-]+)")
+          TGDOMAIN_RE = re.compile(r"tg://resolve\?domain=([A-Za-z0-9_]+)")
+          PRIVATE_RE = re.compile(r"(?:t\.me|telegram\.me)/c/(\d+)")
+          USER_RE = re.compile(r"(?:t\.me|telegram\.me|telegram\.dog)/([A-Za-z0-9_]{4,})")
+
+          STOP = None
+          _LOG = print
+
+          TRANSIENT = (ConnectionError, OSError, asyncio.TimeoutError, E.ServerError, E.TimedOutError)
+          FATAL_TARGET = (
+              E.ChatWriteForbiddenError, E.ChatAdminRequiredError, E.UserBannedInChannelError,
+              E.ChannelPrivateError, E.ChatRestrictedError, E.PeerIdInvalidError,
+          )
+
+
+          class QrFail(Exception):
+              pass
+
+
+          def log(*a):
+              _LOG(" ".join(str(x) for x in a))
+
+
+          def stopped():
+              return STOP is not None and STOP.is_set()
+
+
+          async def nap(sec):
+              end = time.time() + sec
+              while time.time() < end:
+                  if stopped():
+                      return
+                  await asyncio.sleep(min(1, max(0.05, end - time.time())))
+
+
+          def is_blocked(text):
+              for token in text.replace("\n", " ").split():
+                  t = token.strip(".,!?؟،:;\"'()[]")
+                  variants = {t}
+                  if len(t) >= 3 and t[0] in "وبفل":
+                      variants.add(t[1:])
+                  for w in variants:
+                      if w in BLOCKED_EXACT:
+                          return True
+                      if any(w.startswith(p) for p in BLOCKED_PREFIXES):
+                          return True
+              return False
+
+
+          def load_json(path, default):
+              if os.path.exists(path):
+                  try:
+                      with open(path, "r", encoding="utf-8") as f:
+                          return json.load(f)
+                  except Exception:
+                      pass
+              return default
+
+
+          def save_json(path, data):
+              tmp = path + ".tmp"
+              with open(tmp, "w", encoding="utf-8") as f:
+                  json.dump(data, f, ensure_ascii=False)
+              os.replace(tmp, path)
+
+
+          def save_account(me):
+              try:
+                  save_json("account.json", {"uid": me.id, "name": me.first_name or ""})
+              except Exception:
+                  pass
+
+
+          def load_state():
+              fresh = {"source": SOURCE, "top_id": 0, "bottom_id": 0,
+                       "complete": False, "scanned": 0, "messages": {}}
+              data = load_json(CACHE_FILE, None)
+              if not data or data.get("source") != SOURCE:
+                  return fresh
+              for k, v in fresh.items():
+                  data.setdefault(k, v)
+              data["messages"] = {int(k): v for k, v in data["messages"].items()}
+              return data
+
+
+          def save_state(state):
+              out = dict(state)
+              out["messages"] = {str(k): v for k, v in state["messages"].items()}
+              save_json(CACHE_FILE, out)
+
+
+          def add_message(state, m, stats):
+              if m.action is not None or not m.text:
+                  return
+              if USE_FILTER and is_blocked(m.text):
+                  stats["skipped"] += 1
+                  return
+              state["messages"][m.id] = 1
+              stats["added"] += 1
+
+
+          # ---------------- الاتصال والبروكسي ----------------
+          def parse_proxy(raw):
+              raw = (raw or "").strip()
+              if not raw:
+                  return None, None
+              m = re.match(r"^(?:tg://|https?://t\.me/)proxy\?(.+)$", raw)
+              if m:
+                  q = parse_qs(m.group(1))
+                  server = q["server"][0]
+                  port = int(q["port"][0])
+                  secret = q.get("secret", [""])[0]
+                  return "mtproxy", (server, port, secret)
+              u = urlparse(raw if "://" in raw else "socks5://" + raw)
+              scheme = u.scheme.lower()
+              if scheme in ("socks5", "socks4", "http") and u.hostname and u.port:
+                  user = unquote(u.username) if u.username else None
+                  pwd = unquote(u.password) if u.password else None
+                  return "socks", (scheme, u.hostname, u.port, True, user, pwd)
+              raise ValueError("صيغة البروكسي غير مفهومة")
+
+
+          def build_client(proxy_raw):
+              kw = dict(
+                  connection_retries=3,
+                  retry_delay=2,
+                  timeout=20,
+                  request_retries=5,
+                  auto_reconnect=True,
+                  flood_sleep_threshold=60,
+                  device_model="Satwa",
+                  system_version="Android",
+                  app_version="1.0",
+                  lang_code="ar",
+                  system_lang_code="ar",
+              )
+              try:
+                  kind, val = parse_proxy(proxy_raw)
+              except Exception as e:
+                  log(f"⚠ البروكسي تجاهلته: {e}")
+                  kind, val = None, None
+              if kind == "mtproxy":
+                  kw["connection"] = tconn.ConnectionTcpMTProxyRandomizedIntermediate
+                  kw["proxy"] = val
+                  log(f"استخدام MTProxy: {val[0]}:{val[1]}")
+              elif kind == "socks":
+                  kw["proxy"] = val
+                  log(f"استخدام بروكسي: {val[0]}://{val[1]}:{val[2]}")
+              return TelegramClient(SESSION_NAME, API_ID, API_HASH, **kw)
+
+
+          async def connect(client):
+              for i in range(1, 6):
+                  if stopped():
+                      raise RuntimeError("تم الإيقاف")
+                  try:
+                      await asyncio.wait_for(client.connect(), 30)
+                      if client.is_connected():
+                          log("✅ تم الاتصال بتيليجرام")
+                          return
+                  except Exception as e:
+                      log(f"فشل الاتصال ({i}/5): {type(e).__name__} {e}")
+                  try:
+                      await client.disconnect()
+                  except Exception:
+                      pass
+                  await nap(3)
+              raise RuntimeError(
+                  "تعذر الاتصال بتيليجرام. تأكد من الإنترنت، وفعّل VPN "
+                  "أو ضيف بروكسي من الإعدادات (تيليجرام محجوب عند بعض المزودين).")
+
+
+          async def ensure_connected(client):
+              if not client.is_connected():
+                  await connect(client)
+
+
+          # ---------------- تسجيل الدخول ----------------
+          def clean_phone(p):
+              p = re.sub(r"[^\d+]", "", p)
+              if re.fullmatch(r"07\d{9}", p):
+                  p = "+964" + p[1:]
+              elif p.startswith("00"):
+                  p = "+" + p[2:]
+              elif not p.startswith("+"):
+                  p = "+" + p
+              return p
+
+
+          def describe_code_type(t):
+              n = type(t).__name__
+              if "App" in n:
+                  return "الكود وصل داخل تطبيق تيليجرام (افتح محادثة «Telegram» الرسمية)."
+              if "Sms" in n:
+                  return "الكود وصل برسالة SMS."
+              if "Call" in n:
+                  return "الكود راح يجيك باتصال هاتفي."
+              return f"طريقة الإرسال: {n}"
+
+
+          def qr_payload(url):
+              import qrcode
+              q = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_L, border=0)
+              q.add_data(url)
+              q.make(fit=True)
+              rows = ["".join("1" if c else "0" for c in r) for r in q.get_matrix()]
+              return url + "\n" + "\n".join(rows)
+
+
+          async def ask_2fa(client, ask):
+              for _ in range(3):
+                  pw = await ask("password", "اكتب باسوورد التحقق بخطوتين")
+                  try:
+                      await client.sign_in(password=pw)
+                      return
+                  except E.PasswordHashInvalidError:
+                      log("❌ الباسوورد غلط، جرب مرة ثانية.")
+              raise RuntimeError("الباسوورد غلط عدة مرات.")
+
+
+          async def login_qr(client, ask, qr_show, qr_close, qr_cancelled):
+              log("تسجيل الدخول عبر QR...")
+              try:
+                  qr = await asyncio.wait_for(client.qr_login(), 30)
+              except Exception as e:
+                  raise QrFail(f"تعذر إنشاء QR: {type(e).__name__} {e}")
+              deadline = time.time() + 300
+              need_2fa = False
+              try:
+                  while True:
+                      if stopped():
+                          raise RuntimeError("تم الإيقاف")
+                      if qr_cancelled():
+                          raise RuntimeError("تم الإلغاء")
+                      if time.time() > deadline:
+                          raise QrFail("انتهت مهلة QR (5 دقائق)")
+                      try:
+                          qr_show(qr_payload(qr.url))
+                      except Exception as e:
+                          raise QrFail(f"تعذر توليد صورة QR: {type(e).__name__} {e}")
+                      left = (qr.expires - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+                      task = asyncio.ensure_future(qr.wait(max(5.0, left)))
+                      while not task.done():
+                          if stopped() or qr_cancelled():
+                              task.cancel()
+                              raise RuntimeError("تم الإلغاء" if not stopped() else "تم الإيقاف")
+                          await asyncio.sleep(0.5)
+                      try:
+                          task.result()
+                          break
+                      except asyncio.TimeoutError:
+                          try:
+                              await qr.recreate()
+                          except Exception as e:
+                              raise QrFail(f"تعذر تجديد QR: {type(e).__name__} {e}")
+                      except E.SessionPasswordNeededError:
+                          need_2fa = True
+                          break
+              finally:
+                  try:
+                      qr_close()
+                  except Exception:
+                      pass
+              if need_2fa:
+                  await ask_2fa(client, ask)
+              log("✅ تم تسجيل الدخول عبر QR")
+
+
+          async def login_phone(client, ask):
+              log("تسجيل الدخول برقم الهاتف.")
+              phone = None
+              sent = None
+              for _ in range(6):
+                  if stopped():
+                      raise RuntimeError("تم الإيقاف")
+                  if sent is None:
+                      raw = await ask(
+                          "phone",
+                          "اكتب رقم هاتفك مع رمز الدولة (مثال: +9647xxxxxxxxx)")
+                      phone = clean_phone(raw)
+                      log(f"جاري طلب الكود للرقم {phone} ...")
+                      try:
+                          sent = await asyncio.wait_for(client.send_code_request(phone), 45)
+                      except E.PhoneNumberInvalidError:
+                          log("❌ الرقم غير صحيح، جرب مرة ثانية.")
+                          continue
+                      except E.PhoneNumberBannedError:
+                          raise RuntimeError("هذا الرقم محظور من تيليجرام.")
+                      except E.ApiIdInvalidError:
+                          raise RuntimeError("API_ID / API_HASH غير صالحين.")
+                      except E.FloodWaitError as e:
+                          raise RuntimeError(
+                              f"تيليجرام حظر الطلبات مؤقتاً، انتظر {e.seconds // 60 + 1} دقيقة وحاول.")
+                      except asyncio.TimeoutError:
+                          raise RuntimeError(
+                              "انتهت مهلة طلب الكود: الاتصال ضعيف أو تيليجرام محجوب. جرب VPN أو بروكسي.")
+                      log("✅ تم طلب الكود. " + describe_code_type(sent.type))
+
+                  code = await ask("code", "اكتب الكود اللي وصلك (يقبل مسافات)")
+                  digits = re.sub(r"\D", "", code)
+                  try:
+                      await client.sign_in(phone, digits, phone_code_hash=sent.phone_code_hash)
+                      return
+                  except E.SessionPasswordNeededError:
+                      await ask_2fa(client, ask)
+                      return
+                  except E.PhoneCodeInvalidError:
+                      log("❌ الكود غلط، اكتبه مرة ثانية.")
+                  except E.PhoneCodeExpiredError:
+                      log("⌛ الكود انتهت صلاحيته، راح أطلب كود جديد.")
+                      sent = None
+              raise RuntimeError("فشل تسجيل الدخول بعد عدة محاولات.")
+
+
+          def wipe_session_files():
+              try:
+                  for name in os.listdir("."):
+                      if name.startswith(SESSION_NAME + ".session"):
+                          try:
+                              os.remove(name)
+                          except Exception:
+                              pass
+              except Exception:
+                  pass
+
+
+          async def login_session(client, ask, proxy_raw):
+              raw = await ask("session", "الصق كود الجلسة (StringSession) هنا")
+              s = re.sub(r"\s+", "", raw)
+              try:
+                  ss = StringSession(s)
+                  if not ss.auth_key:
+                      raise ValueError("no key")
+              except Exception:
+                  log("❌ كود الجلسة غير صحيح.")
+                  return None
+
+              try:
+                  await client.disconnect()
+              except Exception:
+                  pass
+
+              try:
+                  wipe_session_files()
+                  fs = SQLiteSession(SESSION_NAME)
+                  fs.set_dc(ss.dc_id, ss.server_address, ss.port)
+                  fs.auth_key = ss.auth_key
+                  fs.save()
+                  fs.close()
+              except Exception as e:
+                  log(f"❌ تعذر حفظ الجلسة: {type(e).__name__} {e}")
+                  return None
+
+              c = build_client(proxy_raw)
+              await connect(c)
+              try:
+                  if await c.is_user_authorized():
+                      log("✅ تم تسجيل الدخول بالجلسة")
+                      return c
+              except Exception as e:
+                  log(f"⚠ {type(e).__name__} {e}")
+              log("❌ الجلسة غير صالحة أو منتهية.")
+              try:
+                  await c.disconnect()
+              except Exception:
+                  pass
+              wipe_session_files()
+              return None
+
+
+          async def login(client, ask, qr_show, qr_close, qr_cancelled, proxy_raw):
+              log("جاري الاتصال بتيليجرام...")
+              await connect(client)
+              if await client.is_user_authorized():
+                  return client
+              log("أول تسجيل دخول: اختر الطريقة.")
+              while True:
+                  method = (await ask(
+                      "choice",
+                      "اختر طريقة تسجيل الدخول:\n"
+                      "📱 رقم الهاتف + كود\n"
+                      "🔳 QR (مسح كود من جهاز ثاني أو فتحه بتيليجرام)\n"
+                      "🧾 جلسة (StringSession جاهزة)")).strip()
+                  if method == "session":
+                      c = await login_session(client, ask, proxy_raw)
+                      if c is not None:
+                          return c
+                      client = build_client(proxy_raw)
+                      await connect(client)
+                      continue
+                  if method == "qr":
+                      try:
+                          await login_qr(client, ask, qr_show, qr_close, qr_cancelled)
+                          if await client.is_user_authorized():
+                              return client
+                      except QrFail as e:
+                          log(f"⚠ {e}")
+                          log("راح ننتقل لتسجيل الدخول برقم الهاتف.")
+                  await login_phone(client, ask)
+                  return client
+          # ---------------- الروابط والمعرّفات ----------------
+          async def resolve_invite(client, h):
+              try:
+                  info = await client(CheckChatInviteRequest(h))
+              except (E.InviteHashExpiredError, E.InviteHashInvalidError):
+                  raise RuntimeError("رابط الدعوة منتهي أو غير صالح")
+              if isinstance(info, (ChatInviteAlready, ChatInvitePeek)):
+                  return utils.get_peer_id(info.chat)
+              log("أنضم للمجموعة عبر رابط الدعوة...")
+              try:
+                  upd = await client(ImportChatInviteRequest(h))
+              except E.InviteRequestSentError:
+                  raise RuntimeError("أرسلت طلب انضمام، لازم المشرف يوافق وبعدها أعد المحاولة")
+              except (E.InviteHashExpiredError, E.InviteHashInvalidError):
+                  raise RuntimeError("رابط الدعوة منتهي أو غير صالح")
+              chats = getattr(upd, "chats", None)
+              if chats:
+                  return utils.get_peer_id(chats[0])
+              raise RuntimeError("تعذر تحديد المجموعة بعد الانضمام")
+
+
+          async def resolve(client, v):
+              v = str(v).strip().strip("<>\"'")
+              if re.fullmatch(r"-?\d+", v):
+                  return int(v)
+              v = re.sub(r"(t\.me|telegram\.me)/s/", r"\1/", v)
+              m = PRIVATE_RE.search(v)
+              if m:
+                  return int("-100" + m.group(1))
+              m = INVITE_RE.search(v) or TGJOIN_RE.search(v)
+              if m:
+                  return await resolve_invite(client, m.group(1))
+              if v.startswith("+") and not v[1:].isdigit():
+                  return await resolve_invite(client, v[1:])
+              m = USER_RE.search(v) or TGDOMAIN_RE.search(v)
+              name = m.group(1) if m else v.lstrip("@")
+              ent = await client.get_entity(name)
+              return utils.get_peer_id(ent)
+
+
+          async def describe(client, pid):
+              try:
+                  ent = await client.get_entity(pid)
+                  name = getattr(ent, "title", None) or getattr(ent, "first_name", None) or "؟"
+                  return f"{name} ({pid})"
+              except Exception:
+                  return str(pid)
+
+
+          async def check_links(client, src_raw, tgt_raw):
+              log("فحص الروابط والمعرّفات:")
+              try:
+                  pid = await resolve(client, src_raw)
+                  log(f"✅ المستودع: {await describe(client, pid)}")
+              except Exception as e:
+                  log(f"❌ المستودع ({src_raw}): {e}")
+              for t in tgt_raw:
+                  try:
+                      pid = await resolve(client, t)
+                      log(f"✅ مجموعة: {await describe(client, pid)}")
+                  except Exception as e:
+                      log(f"❌ مجموعة ({t}): {e}")
+              log("انتهى الفحص.")
+
+
+          async def list_groups(client):
+              log("مجموعاتك وقنواتك (الرقم — الاسم):")
+              n = 0
+              async for d in client.iter_dialogs():
+                  if d.is_group or d.is_channel:
+                      log(f"{d.id}  —  {d.name}")
+                      n += 1
+              log(f"المجموع: {n}")
+
+
+          # ---------------- قراءة المستودع ----------------
+          async def read_source(client, state):
+              stats = {"added": 0, "skipped": 0}
+
+              if state["top_id"]:
+                  new_top = state["top_id"]
+                  async for m in client.iter_messages(SOURCE, min_id=state["top_id"], wait_time=0):
+                      new_top = max(new_top, m.id)
+                      add_message(state, m, stats)
+                  state["top_id"] = new_top
+                  save_state(state)
+                  log(f"الرسائل الجديدة: {stats['added']}")
+
+              if not state["complete"]:
+                  try:
+                      total = (await client.get_messages(SOURCE, limit=0)).total
+                  except Exception:
+                      total = None
+                  if state["scanned"]:
+                      log(f"أكمل القراءة من وين وقفت: مقروء {state['scanned']}"
+                          + (f" من {total}" if total else ""))
+                  else:
+                      log("أول قراءة للمستودع" + (f"، عدد الرسائل: {total}" if total else "")
+                          + " (تنحفظ أثناء القراءة، تقدر توقفها وترجع)")
+
+                  retries = 0
+                  while True:
+                      remaining = None
+                      if POOL:
+                          remaining = max(0, POOL - state["scanned"])
+                      if remaining == 0:
+                          state["complete"] = True
+                          break
+                      try:
+                          async for m in client.iter_messages(
+                              SOURCE, offset_id=state["bottom_id"], limit=remaining, wait_time=0
+                          ):
+                              if stopped():
+                                  save_state(state)
+                                  return False
+                              if state["top_id"] == 0:
+                                  state["top_id"] = m.id
+                              state["bottom_id"] = m.id
+                              state["scanned"] += 1
+                              add_message(state, m, stats)
+                              if state["scanned"] % SAVE_EVERY == 0:
+                                  save_state(state)
+                                  log(f"تمت قراءة {state['scanned']}"
+                                      + (f" من {total}" if total else "") + " ...")
+                          state["complete"] = True
+                          break
+                      except E.FloodWaitError as e:
+                          save_state(state)
+                          log(f"تيليجرام طلب الانتظار {e.seconds} ثانية...")
+                          await nap(e.seconds + 5)
+                          if stopped():
+                              return False
+                      except TRANSIENT as e:
+                          save_state(state)
+                          retries += 1
+                          if retries > 20:
+                              raise
+                          log(f"انقطع الاتصال أثناء القراءة ({type(e).__name__})، أعيد المحاولة {retries}...")
+                          await nap(5)
+                          if stopped():
+                              return False
+                          await ensure_connected(client)
+                  save_state(state)
+
+              log(f"انتهت القراءة | المحفوظ: {len(state['messages'])} | "
+                  f"تجاوز بالفلتر: {stats['skipped']}")
+              return True
+
+
+          # ---------------- النقل ----------------
+          async def work(client):
+              done = load_json(DONE_FILE, {})
+              cycle = 1
+
+              while True:
+                  state = load_state()
+                  if not await read_source(client, state):
+                      log("⏹ تم الإيقاف (القراءة محفوظة).")
+                      return
+                  msgs = state["messages"]
+
+                  if not msgs:
+                      log("ما لقيت رسائل صالحة بالمستودع.")
+                      return
+
+                  if REPEAT:
+                      log(f"\n🔁 الدورة رقم {cycle}")
+
+                  pending_total = 0
+                  sent_total = 0
+
+                  for target in TARGETS:
+                      key = f"{SOURCE}:{target}"
+                      target_done = set(done.get(key, []))
+                      todo = [i for i in msgs if i not in target_done]
+                      if REPEAT:
+                          todo.sort()
+                      else:
+                          random.shuffle(todo)
+                      if COUNT:
+                          todo = todo[:COUNT]
+                      pending_total += len(todo)
+                      log(f"\n--- المجموعة {target}: {len(todo)} رسالة ---")
+
+                      sent = 0
+                      fatal = False
+                      batch_size = max(1, min(BATCH_SIZE, 100))
+                      for i in range(0, len(todo), batch_size):
+                          if stopped():
+                              log("⏹ تم الإيقاف.")
+                              return
+                          batch = todo[i:i + batch_size]
+                          attempt = 0
+                          while True:
+                              try:
+                                  await client.forward_messages(
+                                      target, batch, from_peer=SOURCE, drop_author=HIDE_SENDER
+                                  )
+                                  sent += len(batch)
+                                  sent_total += len(batch)
+                                  target_done.update(batch)
+                                  done[key] = list(target_done)
+                                  save_json(DONE_FILE, done)
+                                  log(f"تم ({sent}/{len(todo)})")
+                                  break
+                              except (E.FloodWaitError, E.SlowModeWaitError) as e:
+                                  log(f"تيليجرام طلب الانتظار {e.seconds} ثانية...")
+                                  await nap(e.seconds + 5)
+                                  if stopped():
+                                      log("⏹ تم الإيقاف.")
+                                      return
+                              except FATAL_TARGET as e:
+                                  log(f"❌ ما أقدر أرسل لهذي المجموعة ({type(e).__name__}) — أتجاوزها.")
+                                  fatal = True
+                                  break
+                              except TRANSIENT as e:
+                                  attempt += 1
+                                  if attempt > 6:
+                                      log("انقطاع متكرر، أوقفت هذي المجموعة (أعد التشغيل وراح يكمل).")
+                                      fatal = True
+                                      break
+                                  log(f"مشكلة اتصال ({type(e).__name__})، إعادة المحاولة {attempt}/6...")
+                                  await nap(min(5 * attempt, 30))
+                                  if stopped():
+                                      log("⏹ تم الإيقاف.")
+                                      return
+                                  await ensure_connected(client)
+                              except E.RPCError as e:
+                                  log(f"تعذر إرسال دفعة، أتجاوزها: {type(e).__name__}")
+                                  target_done.update(batch)
+                                  done[key] = list(target_done)
+                                  save_json(DONE_FILE, done)
+                                  break
+
+                          if fatal:
+                              break
+
+                          if sent < len(todo):
+                              wait = max(MIN_DELAY_FLOOR, random.uniform(DELAY_MIN, DELAY_MAX))
+                              log(f"الانتظار {wait:.1f} ثانية...")
+                              await nap(wait)
+
+                      log(f"انتهت المجموعة {target}.")
+
+                  # ----- نهاية الدورة -----
+                  if not REPEAT:
+                      if pending_total == 0:
+                          log("\n✅ انتهى: تم نقل كل الرسائل.")
+                      else:
+                          log("\n✅ انتهى كل شي. توقف السكريبت.")
+                      return
+
+                  if pending_total == 0:
+                      for t in TARGETS:
+                          done[f"{SOURCE}:{t}"] = []
+                      save_json(DONE_FILE, done)
+                      cycle += 1
+                      log(f"\n🔁 خلص النقل، الإعادة: راح أبدأ الدورة {cycle} من أول رسالة...")
+                      await nap(max(MIN_DELAY_FLOOR, random.uniform(DELAY_MIN, DELAY_MAX)))
+                      if stopped():
+                          log("⏹ تم الإيقاف.")
+                          return
+                  elif sent_total == 0:
+                      log("⚠ ما كدرت أرسل أي رسالة، أوقفت الإعادة.")
+                      return
+
+
+          async def run(log_fn, ask, stop, data_dir, mode="forward",
+                        qr_show=None, qr_close=None, qr_cancelled=None):
+              global STOP, _LOG, SOURCE, TARGETS, COUNT, BATCH_SIZE
+              global DELAY_MIN, DELAY_MAX, HIDE_SENDER, CACHE_FILE, REPEAT
+              STOP = stop
+              _LOG = log_fn
+              os.makedirs(data_dir, exist_ok=True)
+              os.chdir(data_dir)
+
+              s = load_json("settings.json", {})
+              src_raw = s.get("source", "-1004356912418")
+              tgt_raw = s.get("targets", ["-1003939717423"])
+              COUNT = int(s.get("count", 0))
+              BATCH_SIZE = int(s.get("batch", 15))
+              DELAY_MIN = float(s.get("dmin", 6))
+              DELAY_MAX = float(s.get("dmax", 7))
+              HIDE_SENDER = bool(s.get("hide", True))
+              REPEAT = bool(s.get("repeat", False))
+              proxy_raw = s.get("proxy", "")
+
+              client = None
+              try:
+                  client = build_client(proxy_raw)
+                  client = await login(client, ask, qr_show, qr_close, qr_cancelled, proxy_raw)
+                  me = await client.get_me()
+                  save_account(me)
+                  log(f"✅ تم تسجيل الدخول: {me.first_name or ''}")
+                  log("جاري تحميل المحادثات...")
+                  await client.get_dialogs()
+
+                  if mode == "list":
+                      await list_groups(client)
+                      return
+
+                  if mode == "check":
+                      await check_links(client, src_raw, tgt_raw)
+                      return
+
+                  try:
+                      SOURCE = await resolve(client, src_raw)
+                  except Exception as e:
+                      log(f"ما لقيت المستودع ({src_raw}): {e}")
+                      return
+                  TARGETS = []
+                  for t in tgt_raw:
+                      try:
+                          pid = await resolve(client, t)
+                      except Exception as e:
+                          log(f"ما لقيت المجموعة ({t}): {e}")
+                          continue
+                      if pid == SOURCE:
+                          log(f"⚠ تجاهلت ({t}) لأنها نفس المستودع.")
+                      elif pid in TARGETS:
+                          log(f"⚠ تجاهلت ({t}) مكررة.")
+                      else:
+                          TARGETS.append(pid)
+                  if not TARGETS:
+                      log("ما في مجموعة صالحة. افتح الإعدادات وصحح المجموعات أو الروابط.")
+                      return
+                  CACHE_FILE = f"source_cache_{SOURCE}.json"
+                  log(f"المستودع: {SOURCE} | المجموعات: {TARGETS} | "
+                      f"العدد: {COUNT or 'الكل'} | الدفعة: {BATCH_SIZE} | "
+                      f"الانتظار: {DELAY_MIN}-{DELAY_MAX} ث | "
+                      f"الإعادة: {'مفعلة' if REPEAT else 'مطفية'}")
+                  await work(client)
+              except RuntimeError as e:
+                  log("⚠", e)
+              except Exception as e:
+                  log("خطأ:", repr(e))
+                  log(traceback.format_exc())
+              finally:
+                  if client is not None:
+                      try:
+                          await client.disconnect()
+                      except Exception:
+                          pass
+          EOF
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Accept licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: satwa-source-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
